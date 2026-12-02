@@ -2,21 +2,43 @@ import woTradesSystemPrompt from './prompts/wo-trades-system-prompt.txt'
 import type { Env } from './types'
 import { jsonResponse } from './cors'
 
-// TC portal Work Order → "Other Trades" table. The browser sends the worksheet
-// invoice PDF and the insurance estimate PDF; Claude compares them and returns
-// one row per non-main-roof line item, flagged where the two disagree. The
-// portal turns the rows into the same pipe table its paste box already reads.
+// TC/PT portal Work Order → "Other Trades" table (and TC's Revised Estimate).
+// The browser sends the worksheet invoice and the insurance estimate, each as a
+// PDF or as one or more screenshots; Claude compares them and returns one row
+// per non-main-roof line item, flagged where the two disagree.
 
-// Anthropic caps a request at 32 MB; base64 adds a third, so keep the two PDFs
-// well under that.
-const MAX_PDF_BASE64_CHARS = 30 * 1024 * 1024
+// Anthropic caps a request at 32 MB; base64 adds a third, so keep the files
+// well under that. Each image is also capped (the portal shrinks big ones).
+const MAX_TOTAL_BASE64_CHARS = 30 * 1024 * 1024
+const MAX_IMAGE_BASE64_CHARS = 5 * 1024 * 1024
+const MAX_FILES = 12
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
-type Body = { pdfs?: unknown; trades?: unknown }
+type Body = { files?: unknown; pdfs?: unknown; trades?: unknown }
+type InFile = { mediaType: string; data: string; name: string }
 
 function pdfBase64(value: unknown): string | null {
 	const s = String(value || '').replace(/^data:application\/pdf;base64,/, '')
 	// %PDF- in base64 always starts "JVBERi0".
 	return s.startsWith('JVBERi0') ? s : null
+}
+
+// { media_type, data, name } from the portal → a checked file, or an error string.
+function readFile(value: unknown): InFile | string {
+	const v = (value || {}) as { media_type?: unknown; data?: unknown; name?: unknown }
+	const mediaType = String(v.media_type || '').toLowerCase()
+	const name = String(v.name || '').replace(/[\r\n"]+/g, ' ').slice(0, 80)
+	const data = String(v.data || '').replace(/^data:[^,]*,/, '')
+	if (mediaType === 'application/pdf') {
+		const pdf = pdfBase64(data)
+		return pdf ? { mediaType, data: pdf, name } : `${name || 'A file'} is not a readable PDF.`
+	}
+	if (IMAGE_TYPES.has(mediaType)) {
+		if (!data) return `${name || 'An image'} is empty.`
+		if (data.length > MAX_IMAGE_BASE64_CHARS) return `${name || 'An image'} is too large (keep each screenshot under about 3.5 MB).`
+		return { mediaType, data, name }
+	}
+	return `${name || 'A file'} is not a PDF, PNG, JPG, WebP or GIF.`
 }
 
 function rowsSchema(trades: string[]) {
@@ -54,14 +76,27 @@ export async function handleWoTradesFromPdfs(request: Request, env: Env, origin:
 	} catch {
 		return jsonResponse({ error: 'Invalid JSON body' }, origin, 400)
 	}
-	// Either order — Claude works out which one is the worksheet invoice.
-	const pdfs = Array.isArray(body.pdfs) ? body.pdfs.map(pdfBase64) : []
-	if (pdfs.length !== 2 || !pdfs[0] || !pdfs[1]) {
-		return jsonResponse({ error: 'Send both PDFs: the worksheet invoice and the insurance estimate.' }, origin, 400)
+	// Any order — Claude works out which file is the worksheet invoice. Older
+	// portal builds send { pdfs: [base64, base64] }.
+	const raw: unknown[] = Array.isArray(body.files)
+		? body.files
+		: Array.isArray(body.pdfs)
+			? body.pdfs.map((data) => ({ media_type: 'application/pdf', data }))
+			: []
+	if (raw.length < 2) {
+		return jsonResponse({ error: 'Send both documents: the worksheet invoice and the insurance estimate (PDFs or screenshots).' }, origin, 400)
 	}
-	const [pdfA, pdfB] = pdfs as [string, string]
-	if (pdfA.length + pdfB.length > MAX_PDF_BASE64_CHARS) {
-		return jsonResponse({ error: 'The two PDFs are too large together (keep them under about 20 MB).' }, origin, 413)
+	if (raw.length > MAX_FILES) {
+		return jsonResponse({ error: `Too many files (${raw.length}) — send at most ${MAX_FILES}.` }, origin, 400)
+	}
+	const files: InFile[] = []
+	for (const item of raw) {
+		const f = readFile(item)
+		if (typeof f === 'string') return jsonResponse({ error: f }, origin, 400)
+		files.push(f)
+	}
+	if (files.reduce((n, f) => n + f.data.length, 0) > MAX_TOTAL_BASE64_CHARS) {
+		return jsonResponse({ error: 'The files are too large together (keep them under about 20 MB).' }, origin, 413)
 	}
 	const trades = Array.isArray(body.trades)
 		? body.trades.map((t) => String(t || '').trim()).filter((t) => t && t.length <= 60).slice(0, 80)
@@ -87,8 +122,15 @@ export async function handleWoTradesFromPdfs(request: Request, env: Env, origin:
 				{
 					role: 'user',
 					content: [
-						{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdfA } },
-						{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdfB } },
+						...files.flatMap((f, i) => [
+							{
+								type: 'text',
+								text: `File ${i + 1} of ${files.length}: ${f.mediaType === 'application/pdf' ? 'PDF' : 'screenshot'}${f.name ? ` "${f.name}"` : ''}`,
+							},
+							f.mediaType === 'application/pdf'
+								? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: f.data } }
+								: { type: 'image', source: { type: 'base64', media_type: f.mediaType, data: f.data } },
+						]),
 						{ type: 'text', text: 'Allowed trades: ' + trades.join(', ') + '\n\nReturn the Other Trades rows for this job.' },
 					],
 				},

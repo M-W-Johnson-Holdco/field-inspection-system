@@ -2,12 +2,15 @@ import systemPrompt from './prompts/parse-system-prompt.txt'
 import measureFenceSystemPrompt from './prompts/measure-fence-system-prompt.txt'
 import type { AuthUser, Env, Role } from './types'
 import { loadPermissions, savePermissions, withBootstrapAdmins, sanitizePermissions } from './access'
-import { AuthError, authErrorResponse, requireAuthUser, requireGoogleAuthUser, requireGoogleIdTokenUser } from './auth'
+import { AuthError, authErrorResponse, requireAuthUser, requireGoogleAuthUser, requireGoogleIdTokenUser, requireReceiptsIdTokenUser, requireReceiptsUser, requirePortalIdentity } from './auth'
 import { emptyCors, getCorsHeaders, jsonResponse } from './cors'
 import { folderPathParams, getInspection, listInspections, putInspection } from './inspections'
 import { createSessionToken } from './session'
 import { transcribeAudio } from './transcribe'
 import { handleWoTradesFromPdfs } from './woTrades'
+import { handleReceiptExtract } from './receipts'
+import { handleClaimsInvoiceExtract } from './claimsInvoice'
+import { handleLaborInvoiceExtract } from './laborInvoice'
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
@@ -29,6 +32,24 @@ export default {
 			if (request.method === 'POST' && pathname === '/wo-trades-from-pdfs') {
 				await requireAuthUser(request, env)
 				return await handleWoTradesFromPdfs(request, env, origin)
+			}
+			// TC/PT portal Billing: AccuLynx Receivables screenshot → payment rows.
+			// Billing staff get a receipts-only token at portal login (below).
+			if (request.method === 'POST' && pathname === '/api/receipts/extract') {
+				await requireReceiptsUser(request, env)
+				return await handleReceiptExtract(request, env, origin)
+			}
+			// TC/PT portal Claims tab: insurance estimate PDF → invoice data.
+			// Same token as the receipt reader (admin, claims and billing roles).
+			if (request.method === 'POST' && pathname === '/api/claims/invoice-extract') {
+				await requireReceiptsUser(request, env)
+				return await handleClaimsInvoiceExtract(request, env, origin)
+			}
+			// PT/TC portal Payables tab: crew invoice PDF → Labor Payments rows.
+			// Same token (admin, claims, billing and production roles).
+			if (request.method === 'POST' && pathname === '/api/payables/labor-extract') {
+				await requireReceiptsUser(request, env)
+				return await handleLaborInvoiceExtract(request, env, origin)
 			}
 			if (request.method === 'POST' && (pathname === '/' || pathname === '')) {
 				await requireAuthUser(request, env)
@@ -55,6 +76,26 @@ export default {
 				}
 				const { user, portalRole } = await requireGoogleIdTokenUser(String(body?.credential || ''), env)
 				return await sessionResponse(user, env, origin, portalRole)
+			}
+			if (pathname === '/api/session/portal-identity' && request.method === 'POST') {
+				let body: { credential?: string }
+				try {
+					body = await request.json()
+				} catch {
+					return jsonResponse({ error: 'Invalid JSON body' }, origin, 400)
+				}
+				return jsonResponse(await requirePortalIdentity(String(body?.credential || ''), env), origin)
+			}
+			if (pathname === '/api/session/receipts' && request.method === 'POST') {
+				let body: { credential?: string }
+				try {
+					body = await request.json()
+				} catch {
+					return jsonResponse({ error: 'Invalid JSON body' }, origin, 400)
+				}
+				const who = await requireReceiptsIdTokenUser(String(body?.credential || ''), env)
+				const session = await createSessionToken(who, env, null, 'receipts')
+				return jsonResponse({ token: session.token, expiresAt: session.expiresAt }, origin)
 			}
 			if (pathname === '/api/permissions') {
 				return await handlePermissions(request, env, origin)

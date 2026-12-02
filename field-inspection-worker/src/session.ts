@@ -11,6 +11,12 @@ export type SessionClaims = {
 	picture?: string
 	/** Inspection role mapped from the portal's sheet at sign-in (signed, so trusted). */
 	portalRole?: Role
+	/**
+	 * Set on a token that is good for one feature only (e.g. 'receipts' for the
+	 * Billing tab's receipt reader). requireAuthUser refuses scoped tokens, so
+	 * they never open the inspection API.
+	 */
+	scope?: string
 	iat: number
 	exp: number
 }
@@ -49,16 +55,18 @@ export async function createSessionToken(
 	user: Pick<AuthUser, 'email' | 'name' | 'picture'>,
 	env: Env,
 	portalRole?: Role | null,
+	scope?: string,
 ) {
 	if (!env.SESSION_SECRET) throw new Error('SESSION_SECRET is not configured')
 
 	const now = Math.floor(Date.now() / 1000)
-	const ttl = portalRole ? PORTAL_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS
+	const ttl = portalRole || scope ? PORTAL_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS
 	const claims: SessionClaims = {
 		email: user.email,
 		name: user.name,
 		...(user.picture ? { picture: user.picture } : {}),
 		...(portalRole ? { portalRole } : {}),
+		...(scope ? { scope } : {}),
 		iat: now,
 		exp: now + ttl,
 	}

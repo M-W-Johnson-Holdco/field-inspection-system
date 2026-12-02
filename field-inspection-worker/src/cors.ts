@@ -5,6 +5,9 @@ const ALLOWED_ORIGINS = new Set([
 	'https://field-inspection-system.pages.dev',
 	// GitHub Pages kept during cutover — remove after traffic moves
 	'https://m-w-johnson-holdco.github.io',
+	// Portals on Cloudflare (behind Cloudflare Access)
+	'https://peachtree-portal.k-liss.workers.dev',
+	'https://tc-portal.k-liss.workers.dev',
 	'http://localhost:5173',
 	'http://127.0.0.1:5173',
 	'http://localhost:4173',

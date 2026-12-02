@@ -13,6 +13,10 @@ export interface Env {
 	PT_GS_REFRESH_TOKEN?: string
 	PT_GS_SHEET_ID?: string
 	SESSION_SECRET: string
+	/** Optional model overrides for the portal document readers. */
+	RECEIPT_MODEL?: string
+	CLAIMS_INVOICE_MODEL?: string
+	LABOR_INVOICE_MODEL?: string
 	INSPECTIONS: R2Bucket
 	/** Workers AI — speech-to-text for the Record button. */
 	AI: Ai

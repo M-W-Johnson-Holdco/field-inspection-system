@@ -69,6 +69,24 @@ async function sheetsAccessToken(portal: PortalKey, s: NonNullable<ReturnType<ty
  * role. Returns null when they aren't listed or their role has no access.
  */
 export async function portalInspectionRole(portal: PortalKey, email: string, env: Env): Promise<Role | null> {
+	const role = await portalSheetRole(portal, email, env)
+	return role ? PORTAL_ROLE_MAP[role] || null : null
+}
+
+/**
+ * Portal roles that get the document-reader token: Billing receipts, the
+ * Claims invoice reader and the Payables labor-invoice reader (production
+ * uses Payables).
+ */
+const RECEIPT_ROLES = new Set(['admin', 'claims', 'billing', 'production'])
+
+export async function portalCanUseReceipts(portal: PortalKey, email: string, env: Env): Promise<boolean> {
+	const role = await portalSheetRole(portal, email, env)
+	return !!role && RECEIPT_ROLES.has(role)
+}
+
+/** The user's raw portal role (lower-cased) from UserPermissions, or null. */
+export async function portalSheetRole(portal: PortalKey, email: string, env: Env): Promise<string | null> {
 	const s = portalSecrets(portal, env)
 	if (!s) throw new Error(`Portal role lookup is not configured for ${portal}`)
 	const token = await sheetsAccessToken(portal, s)
@@ -81,7 +99,7 @@ export async function portalInspectionRole(portal: PortalKey, email: string, env
 	const target = normalizeEmail(email)
 	for (const row of (data.values || []).slice(1)) { // first row is the header
 		if (normalizeEmail(row[0]) === target) {
-			return PORTAL_ROLE_MAP[String(row[1] || '').trim().toLowerCase()] || null
+			return String(row[1] || '').trim().toLowerCase() || null
 		}
 	}
 	return null
