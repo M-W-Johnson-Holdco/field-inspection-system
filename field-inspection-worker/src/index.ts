@@ -1,8 +1,8 @@
 import systemPrompt from './prompts/parse-system-prompt.txt'
 import measureFenceSystemPrompt from './prompts/measure-fence-system-prompt.txt'
 import type { AuthUser, Env, Role } from './types'
-import { loadPermissions, savePermissions, withBootstrapAdmins, sanitizePermissions } from './access'
-import { AuthError, authErrorResponse, requireAuthUser, requireGoogleAuthUser, requireGoogleIdTokenUser, requireReceiptsIdTokenUser, requireReceiptsUser, requirePortalIdentity } from './auth'
+import { loadPermissions, savePermissions, withBootstrapAdmins, sanitizePermissions, orgForEmail } from './access'
+import { AuthError, authErrorResponse, requireAuthUser, requireGoogleAuthUser, requireGoogleIdTokenUser, requireReceiptsIdTokenUser, requireReceiptsUser, requirePortalIdentity, requireFleetIdTokenUser, requireFleetUser, requireLocationIdTokenUser, requireLocationUser } from './auth'
 import { emptyCors, getCorsHeaders, jsonResponse } from './cors'
 import { folderPathParams, getInspection, listInspections, putInspection } from './inspections'
 import { createSessionToken } from './session'
@@ -11,6 +11,8 @@ import { handleWoTradesFromPdfs } from './woTrades'
 import { handleReceiptExtract } from './receipts'
 import { handleClaimsInvoiceExtract } from './claimsInvoice'
 import { handleLaborInvoiceExtract } from './laborInvoice'
+import { handleRampCode } from './ramp'
+import { handleFleetSummary, fleetLocations } from './samsara'
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
@@ -50,6 +52,13 @@ export default {
 			if (request.method === 'POST' && pathname === '/api/payables/labor-extract') {
 				await requireReceiptsUser(request, env)
 				return await handleLaborInvoiceExtract(request, env, origin)
+			}
+			// PT portal Payables → Ramp Receipts: a receipt marked Done sets its
+			// QB Category on the matching Ramp card transaction (PT's Ramp only).
+			if (request.method === 'POST' && pathname === '/api/payables/ramp-code') {
+				const email = await requireReceiptsUser(request, env)
+				if (orgForEmail(email) !== 'PT') return jsonResponse({ error: 'Ramp categorizing is set up for Peachtree only' }, origin, 403)
+				return await handleRampCode(request, env, origin)
 			}
 			if (request.method === 'POST' && (pathname === '/' || pathname === '')) {
 				await requireAuthUser(request, env)
@@ -96,6 +105,45 @@ export default {
 				const who = await requireReceiptsIdTokenUser(String(body?.credential || ''), env)
 				const session = await createSessionToken(who, env, null, 'receipts')
 				return jsonResponse({ token: session.token, expiresAt: session.expiresAt }, origin)
+			}
+			// PT/TC portal Fleet tab (Samsara, read-only): a fleet-only token for
+			// the people on that portal's fleet list (KV "fleet_allow").
+			if (pathname === '/api/session/fleet' && request.method === 'POST') {
+				let body: { credential?: string }
+				try {
+					body = await request.json()
+				} catch {
+					return jsonResponse({ error: 'Invalid JSON body' }, origin, 400)
+				}
+				const who = await requireFleetIdTokenUser(String(body?.credential || ''), env)
+				const session = await createSessionToken(who, env, null, 'fleet:' + who.portal)
+				return jsonResponse({ token: session.token, expiresAt: session.expiresAt, org: who.portal }, origin)
+			}
+			if (pathname === '/api/fleet/summary' && request.method === 'GET') {
+				const { org } = await requireFleetUser(request, env)
+				return await handleFleetSummary(request, env, org, origin)
+			}
+			// ISR PM availability + Dispatch: live truck locations (Samsara GPS),
+			// for the portal roles that open ISR or Dispatch.
+			if (pathname === '/api/session/locations' && request.method === 'POST') {
+				let body: { credential?: string }
+				try {
+					body = await request.json()
+				} catch {
+					return jsonResponse({ error: 'Invalid JSON body' }, origin, 400)
+				}
+				const who = await requireLocationIdTokenUser(String(body?.credential || ''), env)
+				const session = await createSessionToken(who, env, null, 'loc:' + who.portal)
+				return jsonResponse({ token: session.token, expiresAt: session.expiresAt, org: who.portal }, origin)
+			}
+			if (pathname === '/api/fleet/locations' && request.method === 'GET') {
+				const { org } = await requireLocationUser(request, env)
+				try {
+					return jsonResponse(await fleetLocations(env, org), origin)
+				} catch (err) {
+					console.error('[samsara locations]', err)
+					return jsonResponse({ error: (err as Error).message || 'Samsara request failed' }, origin, 502)
+				}
 			}
 			if (pathname === '/api/permissions') {
 				return await handlePermissions(request, env, origin)

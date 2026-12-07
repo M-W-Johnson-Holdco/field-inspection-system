@@ -10,6 +10,7 @@ import { jsonResponse } from './cors'
 import { looksLikeJwt, verifySessionToken } from './session'
 import { portalCanUseReceipts, portalForAudience, portalInspectionRole, portalSheetRole } from './portalRoles'
 import type { Role } from './types'
+import { fleetAllowed } from './samsara'
 
 export class AuthError extends Error {
 	status: number
@@ -157,6 +158,74 @@ export async function requireReceiptsUser(request: Request, env: Env): Promise<s
 	if (!claims) throw new AuthError('Session expired or invalid', 401)
 	if (claims.scope && claims.scope !== 'receipts') throw new AuthError('This sign-in is not for receipts', 403)
 	return claims.email
+}
+
+/** Fleet tab (Samsara): Google credential → allowed only if on that portal's fleet list. */
+export async function requireFleetIdTokenUser(idToken: string, env: Env) {
+	const { portal, email, name, picture } = await verifyPortalIdToken(idToken, env)
+	if (!orgForEmail(email)) throw new AuthError('Email domain is not allowed', 403)
+	if (!await fleetAllowed(env, portal, email)) throw new AuthError('The Fleet tab is limited to selected people', 403)
+	return { portal, email, name: name || email, picture }
+}
+
+/** Fleet API calls: a fleet token (scope "fleet:PT" / "fleet:TC"); the list is re-checked each call. */
+export async function requireFleetUser(request: Request, env: Env): Promise<{ email: string; org: 'PT' | 'TC' }> {
+	const token = bearerToken(request)
+	if (!token || !looksLikeJwt(token)) throw new AuthError('Missing Authorization bearer token')
+	const claims = await verifySessionToken(token, env)
+	if (!claims) throw new AuthError('Session expired or invalid', 401)
+	const org = claims.scope === 'fleet:PT' ? 'PT' : claims.scope === 'fleet:TC' ? 'TC' : null
+	if (!org) throw new AuthError('This sign-in is not for the Fleet tab', 403)
+	if (!await fleetAllowed(env, org, claims.email)) throw new AuthError('The Fleet tab is limited to selected people', 403)
+	return { email: claims.email, org }
+}
+
+/**
+ * Live truck locations (ISR PM availability, Dispatch): the portal roles that
+ * open ISR or Dispatch, mirroring each portal's ROLE_TABS. PT: ISR is admin +
+ * isr, Dispatch is admin + production + claims. TC has no ISR; Dispatch sits in
+ * Production & Claims, which every role but billing opens.
+ */
+const LOCATION_ROLES: Record<'PT' | 'TC', Set<string>> = {
+	PT: new Set(['admin', 'isr', 'production', 'claims']),
+	TC: new Set(['admin', 'claims', 'sales', 'production', 'viewer', 'hr']),
+}
+const locRoleCache = new Map<string, { at: number; ok: boolean }>()
+async function canSeeLocations(portal: 'PT' | 'TC', email: string, env: Env): Promise<boolean> {
+	const key = portal + ':' + normalizeEmail(email)
+	const hit = locRoleCache.get(key)
+	if (hit && Date.now() - hit.at < 5 * 60 * 1000) return hit.ok
+	let role: string | null
+	try {
+		role = await portalSheetRole(portal, email, env)
+	} catch (err) {
+		console.error('[portal role]', err)
+		throw new AuthError('Could not check your portal role, try again shortly', 503)
+	}
+	const ok = !!role && LOCATION_ROLES[portal].has(role)
+	locRoleCache.set(key, { at: Date.now(), ok })
+	return ok
+}
+
+export async function requireLocationIdTokenUser(idToken: string, env: Env) {
+	const { portal, email, name, picture } = await verifyPortalIdToken(idToken, env)
+	if (!orgForEmail(email)) throw new AuthError('Email domain is not allowed', 403)
+	if (!await canSeeLocations(portal, email, env)) throw new AuthError('Truck locations are for roles that use ISR or Dispatch', 403)
+	return { portal, email, name: name || email, picture }
+}
+
+/** Location reads: a location token ("loc:PT"/"loc:TC") or a fleet token; access re-checked (cached 5 min). */
+export async function requireLocationUser(request: Request, env: Env): Promise<{ email: string; org: 'PT' | 'TC' }> {
+	const token = bearerToken(request)
+	if (!token || !looksLikeJwt(token)) throw new AuthError('Missing Authorization bearer token')
+	const claims = await verifySessionToken(token, env)
+	if (!claims) throw new AuthError('Session expired or invalid', 401)
+	const m = /^(loc|fleet):(PT|TC)$/.exec(claims.scope || '')
+	if (!m) throw new AuthError('This sign-in is not for truck locations', 403)
+	const org = m[2] as 'PT' | 'TC'
+	const ok = m[1] === 'fleet' ? await fleetAllowed(env, org, claims.email) : await canSeeLocations(org, claims.email, env)
+	if (!ok) throw new AuthError('Truck locations are for roles that use ISR or Dispatch', 403)
+	return { email: claims.email, org }
 }
 
 /** Check a portal's Google Sign-In ID token; returns which portal and who. */
