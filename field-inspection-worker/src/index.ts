@@ -53,12 +53,13 @@ export default {
 				await requireReceiptsUser(request, env)
 				return await handleLaborInvoiceExtract(request, env, origin)
 			}
-			// PT portal Payables → Ramp Receipts: a receipt marked Done sets its
-			// QB Category on the matching Ramp card transaction (PT's Ramp only).
+			// TC/PT portal Payables → Ramp Receipts: a receipt marked Done sets its
+			// QB Category on the matching charge in the user's company's Ramp.
 			if (request.method === 'POST' && pathname === '/api/payables/ramp-code') {
 				const email = await requireReceiptsUser(request, env)
-				if (orgForEmail(email) !== 'PT') return jsonResponse({ error: 'Ramp categorizing is set up for Peachtree only' }, origin, 403)
-				return await handleRampCode(request, env, origin)
+				const org = orgForEmail(email)
+				if (org !== 'PT' && org !== 'TC') return jsonResponse({ error: 'Ramp categorizing is set up for TC and Peachtree only' }, origin, 403)
+				return await handleRampCode(request, env, origin, org)
 			}
 			if (request.method === 'POST' && (pathname === '/' || pathname === '')) {
 				await requireAuthUser(request, env)

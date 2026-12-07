@@ -1,7 +1,8 @@
 import { jsonResponse } from './cors'
 
-// PT portal Payables → Ramp Receipts: when a receipt is marked Done, its QB
-// Category is set on the matching Ramp card transaction, so the bookkeeper
+// TC and PT portals, Payables → Ramp Receipts: when a receipt is marked Done,
+// its QB Category is set on the matching Ramp card transaction (each
+// company's own Ramp), so the bookkeeper
 // doesn't have to re-categorize it in Ramp.
 //
 // Ramp's API sets a card transaction's coding through its line items
@@ -15,16 +16,17 @@ import { jsonResponse } from './cors'
 // guessed: no match, several matches, already synced to QuickBooks, or
 // already split across several lines.
 //
-// Secrets: RAMP_PT_CLIENT_ID / RAMP_PT_CLIENT_SECRET (the same Ramp app the
-// PT Ramp → AccuLynx sync uses; scopes transactions:read transactions:write
-// accounting:read).
+// Secrets: RAMP_PT_CLIENT_ID / RAMP_PT_CLIENT_SECRET and RAMP_TC_CLIENT_ID /
+// RAMP_TC_CLIENT_SECRET (each company's Ramp developer app; scopes
+// transactions:read transactions:write accounting:read accounting:write).
 
 const RAMP = 'https://api.ramp.com/developer/v1'
 // accounting:write lets the category be set without splitting (POST /accounting/codings).
 // Ramp silently leaves out any scope the app isn't allowed, so the granted list is checked.
 const SCOPES = 'transactions:read transactions:write accounting:read accounting:write'
 
-type Env = { RAMP_PT_CLIENT_ID?: string; RAMP_PT_CLIENT_SECRET?: string }
+type Env = { RAMP_PT_CLIENT_ID?: string; RAMP_PT_CLIENT_SECRET?: string; RAMP_TC_CLIENT_ID?: string; RAMP_TC_CLIENT_SECRET?: string }
+export type RampCo = 'PT' | 'TC'
 type Sel = { id?: string; type?: string; name?: string; category_info?: { id?: string; name?: string } }
 type Line = { amount?: { amount?: number }; memo?: string | null; id?: string | null; accounting_field_selections?: Sel[] }
 type Tx = {
@@ -33,23 +35,27 @@ type Tx = {
 }
 type Acct = { ramp_id: string; name: string; is_active?: boolean; gl_account_category_info?: { ramp_id?: string } }
 
-let tokenCache: { token: string; exp: number; scope: string } | null = null
-let acctCache: { list: Acct[]; at: number } | null = null
+// Per company: each has its own Ramp business, token and chart of accounts.
+const tokenCache: Partial<Record<RampCo, { token: string; exp: number; scope: string }>> = {}
+const acctCache: Partial<Record<RampCo, { list: Acct[]; at: number }>> = {}
 
-async function rampToken(env: Env): Promise<{ token: string; scope: string }> {
-	if (tokenCache && tokenCache.exp > Date.now() + 60_000) return tokenCache
-	if (!env.RAMP_PT_CLIENT_ID || !env.RAMP_PT_CLIENT_SECRET) throw new RampError('Ramp isn\'t connected to the worker yet (RAMP_PT_CLIENT_ID / RAMP_PT_CLIENT_SECRET).', 503)
+async function rampToken(env: Env, co: RampCo): Promise<{ token: string; scope: string }> {
+	const c = tokenCache[co]
+	if (c && c.exp > Date.now() + 60_000) return c
+	const id = co === 'TC' ? env.RAMP_TC_CLIENT_ID : env.RAMP_PT_CLIENT_ID, secret = co === 'TC' ? env.RAMP_TC_CLIENT_SECRET : env.RAMP_PT_CLIENT_SECRET
+	if (!id || !secret) throw new RampError(`${co} Ramp isn't connected to the worker yet (RAMP_${co}_CLIENT_ID / RAMP_${co}_CLIENT_SECRET).`, 503)
 	const r = await fetch(`${RAMP}/token`, {
 		method: 'POST',
-		headers: { Authorization: 'Basic ' + btoa(`${env.RAMP_PT_CLIENT_ID}:${env.RAMP_PT_CLIENT_SECRET}`), 'Content-Type': 'application/x-www-form-urlencoded' },
+		headers: { Authorization: 'Basic ' + btoa(`${id}:${secret}`), 'Content-Type': 'application/x-www-form-urlencoded' },
 		body: new URLSearchParams({ grant_type: 'client_credentials', scope: SCOPES }),
 	})
 	const d = await r.json().catch(() => ({})) as { access_token?: string; expires_in?: number; scope?: string }
 	if (!r.ok || !d.access_token) throw new RampError('Ramp sign-in failed (' + r.status + ').', 502)
 	const scope = d.scope || ''
 	if (!/accounting:write|transactions:write/.test(scope)) throw new RampError('The Ramp app isn\'t allowed to change categories (accounting:write or transactions:write).', 502)
-	tokenCache = { token: d.access_token, exp: Date.now() + (d.expires_in || 600) * 1000, scope }
-	return tokenCache
+	const t = { token: d.access_token, exp: Date.now() + (d.expires_in || 600) * 1000, scope }
+	tokenCache[co] = t
+	return t
 }
 
 class RampError extends Error { constructor(msg: string, public status = 400) { super(msg) } }
@@ -73,10 +79,11 @@ const norm = (s: unknown) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g,
 // App spellings that differ from QuickBooks.
 const ALIAS: Record<string, string> = { mercedezbenzsuite: 'mercedesbenzsuite' }
 
-async function accounts(token: string): Promise<Acct[]> {
-	if (acctCache && Date.now() - acctCache.at < 3600_000) return acctCache.list
+async function accounts(token: string, co: RampCo): Promise<Acct[]> {
+	const c = acctCache[co]
+	if (c && Date.now() - c.at < 3600_000) return c.list
 	const list = (await rampAll(token, '/accounting/accounts?page_size=100')) as Acct[]
-	acctCache = { list, at: Date.now() }
+	acctCache[co] = { list, at: Date.now() }
 	return list
 }
 // QB Category (the account's last name part, e.g. "Fuel") -> Ramp GL account.
@@ -135,14 +142,14 @@ async function findTx(token: string, b: Body): Promise<Tx> {
 
 type Body = { amount?: number | string; purchased?: string; date?: string; uploadedBy?: string; merchant?: string; qbCategory?: string; rampId?: string; dryRun?: boolean }
 
-export async function handleRampCode(request: Request, env: Env, origin: string): Promise<Response> {
+export async function handleRampCode(request: Request, env: Env, origin: string, co: RampCo): Promise<Response> {
 	let b: Body
 	try { b = await request.json() } catch { return jsonResponse({ error: 'Invalid JSON body' }, origin, 400) }
 	try {
 		const qb = String(b.qbCategory || '').trim()
 		if (!qb) throw new RampError('Pick a QB Category first.')
-		const { token, scope } = await rampToken(env)
-		const [tx, list] = await Promise.all([findTx(token, b), accounts(token)])
+		const { token, scope } = await rampToken(env, co)
+		const [tx, list] = await Promise.all([findTx(token, b), accounts(token, co)])
 		const gl = glFor(list, qb)
 		if (!gl) throw new RampError(`"${qb}" isn't a category in Ramp (QuickBooks).`, 422)
 		const before = summary(tx)
