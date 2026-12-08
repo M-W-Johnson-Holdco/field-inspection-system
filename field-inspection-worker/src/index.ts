@@ -13,6 +13,7 @@ import { handleClaimsInvoiceExtract } from './claimsInvoice'
 import { handleLaborInvoiceExtract } from './laborInvoice'
 import { handleRampCode } from './ramp'
 import { handleFleetSummary, fleetLocations } from './samsara'
+import { driveTimes } from './driveTimes'
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
@@ -144,6 +145,24 @@ export default {
 				} catch (err) {
 					console.error('[samsara locations]', err)
 					return jsonResponse({ error: (err as Error).message || 'Samsara request failed' }, origin, 502)
+				}
+			}
+			// Google Maps drive times from trucks / stops to a lead or job.
+			if (pathname === '/api/fleet/drive-times' && request.method === 'POST') {
+				await requireLocationUser(request, env)
+				let body: unknown
+				try {
+					body = await request.json()
+				} catch {
+					return jsonResponse({ error: 'Invalid JSON body' }, origin, 400)
+				}
+				try {
+					const r = await driveTimes(env, body)
+					if ('error' in r) return jsonResponse({ error: r.error }, origin, r.status)
+					return jsonResponse(r, origin)
+				} catch (err) {
+					console.error('[drive times]', err)
+					return jsonResponse({ error: (err as Error).message || 'Google Routes request failed' }, origin, 502)
 				}
 			}
 			if (pathname === '/api/permissions') {

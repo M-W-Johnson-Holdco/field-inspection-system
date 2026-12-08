@@ -21,6 +21,8 @@ export interface Env {
 	/** Workers AI — speech-to-text for the Record button. */
 	AI: Ai
 	PERMISSIONS: KVNamespace
+	/** Google Cloud key with the Routes API on (drive times for ISR + Dispatch). */
+	GOOGLE_MAPS_KEY?: string
 }
 
 export type Role = 'sales' | 'supervisor' | 'admin'
