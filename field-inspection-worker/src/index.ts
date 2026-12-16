@@ -11,6 +11,7 @@ import { handleWoTradesFromPdfs } from './woTrades'
 import { handleReceiptExtract } from './receipts'
 import { handleClaimsInvoiceExtract } from './claimsInvoice'
 import { handleLaborInvoiceExtract } from './laborInvoice'
+import { handlePriceListExtract } from './priceList'
 import { handleRampCode } from './ramp'
 import { handleFleetSummary, fleetLocations } from './samsara'
 import { driveTimes } from './driveTimes'
@@ -53,6 +54,12 @@ export default {
 			if (request.method === 'POST' && pathname === '/api/payables/labor-extract') {
 				await requireReceiptsUser(request, env)
 				return await handleLaborInvoiceExtract(request, env, origin)
+			}
+			// PT portal Production › Suppliers & Mfrs: supplier price-list PDF → pricing rows.
+			// Same token (admin, claims, billing and production roles).
+			if (request.method === 'POST' && pathname === '/api/pricing/extract') {
+				await requireReceiptsUser(request, env)
+				return await handlePriceListExtract(request, env, origin)
 			}
 			// TC/PT portal Payables → Ramp Receipts: a receipt marked Done sets its
 			// QB Category on the matching charge in the user's company's Ramp.

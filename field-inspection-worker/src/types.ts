@@ -17,6 +17,7 @@ export interface Env {
 	RECEIPT_MODEL?: string
 	CLAIMS_INVOICE_MODEL?: string
 	LABOR_INVOICE_MODEL?: string
+	PRICE_LIST_MODEL?: string
 	INSPECTIONS: R2Bucket
 	/** Workers AI — speech-to-text for the Record button. */
 	AI: Ai
