@@ -11,6 +11,7 @@ import { handleWoTradesFromPdfs } from './woTrades'
 import { handleReceiptExtract } from './receipts'
 import { handleClaimsInvoiceExtract } from './claimsInvoice'
 import { handleLaborInvoiceExtract } from './laborInvoice'
+import { handleRewardsExtract } from './rewardsProgram'
 import { handlePriceListExtract } from './priceList'
 import { handleRampCode } from './ramp'
 import { handleFleetSummary, fleetLocations } from './samsara'
@@ -60,6 +61,11 @@ export default {
 			if (request.method === 'POST' && pathname === '/api/pricing/extract') {
 				await requireReceiptsUser(request, env)
 				return await handlePriceListExtract(request, env, origin)
+			}
+			// Same page › Mfr Rewards: a manufacturer rewards program PDF → product rates.
+			if (request.method === 'POST' && pathname === '/api/rewards/extract') {
+				await requireReceiptsUser(request, env)
+				return await handleRewardsExtract(request, env, origin)
 			}
 			// TC/PT portal Payables → Ramp Receipts: a receipt marked Done sets its
 			// QB Category on the matching charge in the user's company's Ramp.
